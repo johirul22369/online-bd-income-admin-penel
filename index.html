@@ -10,6 +10,16 @@
   <!-- Firebase SDKs -->
   <script src="https://www.gstatic.com/firebasejs/10.8.1/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.8.1/firebase-database-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.8.1/firebase-auth-compat.js"></script>
+  <script>
+    // SDK load na hole bhul ta porishkar dekhabe
+    window.addEventListener('load', function(){
+      if (typeof firebase === 'undefined') {
+        document.getElementById('loginBox').style.display = 'block';
+        document.getElementById('loginErr').innerText = 'Firebase SDK load hoyni. Internet / VPN / adblock check kore page reload din.';
+      }
+    });
+  </script>
 
   <style>
     :root { --primary: #6C5CE7; --bg: #f4f6fb; --surface: #FFF; --text: #2D3436; }
@@ -48,13 +58,26 @@
     
     .toast { position: fixed; top: 20px; left: 50%; transform: translateX(-50%); background: #2d3436; color: #fff; padding: 12px 25px; border-radius: 30px; font-size: 0.9rem; opacity: 0; pointer-events: none; transition: 0.3s; z-index: 1000; font-weight: 600;}
     .toast.show { opacity: 1; top: 30px; }
+    .login { display: none; max-width: 420px; margin: 40px auto; padding: 0 15px; }
+    .err { color: #d63031; font-size: 0.85rem; font-weight: 600; margin-bottom: 10px; min-height: 1em; }
+    .logout { position: absolute; right: 18px; top: 50%; transform: translateY(-50%); font-size: 0.9rem; cursor: pointer; display: none; }
   </style>
 </head>
 <body>
-  <div class="header"><i class="fas fa-user-shield"></i> Admin Control Panel</div>
+  <div class="header"><i class="fas fa-user-shield"></i> Admin Control Panel<span id="logoutBtn" class="logout" onclick="doLogout()"><i class="fas fa-right-from-bracket"></i> Logout</span></div>
   <div id="toast" class="toast">Saved!</div>
 
-  <div class="container">
+  <div id="loginBox" class="login">
+    <div class="card">
+      <h3><i class="fas fa-lock"></i> Admin Login</h3>
+      <div class="form-group"><label>Email</label><input type="email" id="loginEmail" autocomplete="username" placeholder="admin@example.com"></div>
+      <div class="form-group"><label>Password</label><input type="password" id="loginPass" autocomplete="current-password" placeholder="Password" onkeydown="if(event.key==='Enter')doLogin()"></div>
+      <p id="loginErr" class="err"></p>
+      <button class="btn" onclick="doLogin()"><i class="fas fa-right-to-bracket"></i> Login</button>
+    </div>
+  </div>
+
+  <div class="container" id="panel" style="display:none">
     <div class="tabs">
       <div class="tab active" onclick="switchTab('settings', this)"><i class="fas fa-cog"></i> General</div>
       <div class="tab" onclick="switchTab('withdrawals', this)"><i class="fas fa-wallet"></i> Payouts</div>
@@ -132,6 +155,35 @@
 };
     firebase.initializeApp(firebaseConfig);
     const db = firebase.database();
+    const auth = firebase.auth();
+    let started = false;
+
+    function doLogin() {
+      const email = document.getElementById('loginEmail').value.trim();
+      const pass = document.getElementById('loginPass').value;
+      const err = document.getElementById('loginErr');
+      err.innerText = '';
+      if (!email || !pass) { err.innerText = 'Email ar Password dewa lagbe.'; return; }
+      auth.signInWithEmailAndPassword(email, pass).catch(() => { err.innerText = 'Email ba Password vul.'; });
+    }
+    function doLogout() { auth.signOut().then(() => location.reload()); }
+
+    auth.onAuthStateChanged(user => {
+      document.getElementById('loginBox').style.display = user ? 'none' : 'block';
+      document.getElementById('panel').style.display = user ? 'block' : 'none';
+      document.getElementById('logoutBtn').style.display = user ? 'inline-block' : 'none';
+      if (user && !started) { started = true; startConfig(); startWithdrawals(); }
+    });
+
+    // ✅ Ad slots count and available ad networks (add a new network here and it shows in every slot dropdown)
+    const AD_SLOTS = 8;
+    const AD_NETWORKS = [
+      ['none', 'Disabled (None)'],
+      ['adsgram', 'Adsgram'],
+      ['monetag', 'Monetag'],
+      ['gigapub', 'GigaPub'],
+      ['adsterra', 'Adsterra']
+    ];
     
     let configData = { adSlots:[], webTasks:{} };
 
@@ -149,10 +201,10 @@
     }
 
     // Read Admin Config Realtime
-    db.ref('config').on('value', snap => {
+    function startConfig() { db.ref('config').on('value', snap => {
       if(snap.exists()) {
         configData = snap.val();
-        if(!configData.adSlots) configData.adSlots = [{},{},{},{}];
+        if(!configData.adSlots) configData.adSlots = [];
         if(!configData.webTasks) configData.webTasks = {};
         
         // Populate Inputs
@@ -171,17 +223,15 @@
 
         // Populate Ads Slots
         let adHtml = '';
-        for(let i=0; i<4; i++) {
+        for(let i=0; i<AD_SLOTS; i++) {
           let slot = configData.adSlots[i] || { network: 'none', id: '' };
+          let options = AD_NETWORKS.map(([val, label]) =>
+            `<option value="${val}" ${slot.network===val?'selected':''}>${label}</option>`
+          ).join('');
           adHtml += `
           <div style="background:#f9f9f9; padding:15px; border-radius:12px; border:1px solid #e1e1e1; margin-bottom:12px;">
             <b style="color:var(--primary); font-size:1rem;"><i class="fas fa-layer-group"></i> Slot ${i+1}</b>
-            <select id="adNet_${i}" style="margin:10px 0;">
-              <option value="none" ${slot.network==='none'?'selected':''}>Disabled (None)</option>
-              <option value="adsgram" ${slot.network==='adsgram'?'selected':''}>Adsgram</option>
-              <option value="monetag" ${slot.network==='monetag'?'selected':''}>Monetag</option>
-              <option value="gigapub" ${slot.network==='gigapub'?'selected':''}>GigaPub</option>
-            </select>
+            <select id="adNet_${i}" style="margin:10px 0;">${options}</select>
             <input type="text" id="adId_${i}" value="${slot.id||''}" placeholder="Block ID / Zone ID">
           </div>`;
         }
@@ -205,7 +255,7 @@
         });
         document.getElementById('tasksList').innerHTML = taskHtml;
       }
-    });
+    }); }
 
     // Save General Settings
     function saveSettings() {
@@ -226,7 +276,7 @@
     // Save Ads Settings
     function saveAds() {
       let slots = [];
-      for(let i=0; i<4; i++) {
+      for(let i=0; i<AD_SLOTS; i++) {
         slots.push({
           network: document.getElementById(`adNet_${i}`).value,
           id: document.getElementById(`adId_${i}`).value
@@ -266,7 +316,7 @@
     }
 
     // Fetch Pending Withdrawals
-    db.ref('withdrawals').orderByChild('status').equalTo('pending').on('value', snap => {
+    function startWithdrawals() { db.ref('withdrawals').orderByChild('status').equalTo('pending').on('value', snap => {
       let html = '';
       if(snap.exists()) {
         snap.forEach(child => {
@@ -296,7 +346,7 @@
         html = '<div style="text-align:center; padding:30px 10px; color:#888;"><i class="fas fa-check-circle" style="font-size:3rem; margin-bottom:15px; color:#00b894; opacity:0.8;"></i><br><b style="font-size:1.1rem; color:#444;">No Pending Requests!</b><br>Everything is clear.</div>'; 
       }
       document.getElementById('wd-container').innerHTML = html;
-    });
+    }); }
 
     function approveWd(id) {
       if(confirm('Are you sure you want to approve this payment?')) {
