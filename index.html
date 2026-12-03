@@ -90,6 +90,7 @@
       <div class="tab" onclick="switchTab('withdrawals', this)"><i class="fas fa-wallet"></i> Payouts</div>
       <div class="tab" onclick="switchTab('ads', this)"><i class="fas fa-ad"></i> Ads & Tasks</div>
       <div class="tab" onclick="switchTab('users', this)"><i class="fas fa-users"></i> Users</div>
+      <div class="tab" onclick="switchTab('notices', this)"><i class="fas fa-bell"></i> Notices</div>
     </div>
 
     <!-- ================= SETTINGS TAB ================= -->
@@ -163,6 +164,20 @@
       </div>
     </div>
 
+    <!-- ================= NOTICES TAB ================= -->
+    <div id="tab-notices" class="tab-content">
+      <div class="card">
+        <h3><i class="fas fa-paper-plane"></i> Send Update to All Users</h3>
+        <div class="form-group"><label>Title</label><input type="text" id="noticeTitle" placeholder="নতুন আপডেট!"></div>
+        <div class="form-group"><label>Message</label><textarea id="noticeMsg" rows="4" placeholder="ইউজারদের জন্য মেসেজ লিখুন..."></textarea></div>
+        <button class="btn" onclick="sendNotice()"><i class="fas fa-paper-plane"></i> Send to Inbox</button>
+      </div>
+      <div class="card">
+        <h3><i class="fas fa-inbox"></i> Sent Messages</h3>
+        <div id="noticeList">Loading...</div>
+      </div>
+    </div>
+
   </div>
 
   <script>
@@ -202,7 +217,7 @@
       document.getElementById('loginBox').style.display = user ? 'none' : 'block';
       document.getElementById('panel').style.display = user ? 'block' : 'none';
       document.getElementById('logoutBtn').style.display = user ? 'inline-block' : 'none';
-      if (user && !started) { started = true; startConfig(); startWithdrawals(); startBanned(); }
+      if (user && !started) { started = true; startConfig(); startWithdrawals(); startBanned(); startNotices(); }
     });
 
     // ✅ Ad slots count and available ad networks (add a new network here and it shows in every slot dropdown)
@@ -382,7 +397,24 @@
     async function approveWd(id) {
       if(!confirm('Are you sure you want to approve this payment?')) return;
       try {
+        const wSnap = await db.ref('withdrawals/' + id).once('value');
+        const wUid = wSnap.exists() ? String(wSnap.val().userId || '') : '';
         const tr = await db.ref('withdrawals/' + id + '/status').transaction(s => s === 'pending' ? 'approved' : undefined);
+        if(tr.committed && wUid) {
+          const h = db.ref('withdrawHistory/' + wUid + '/' + id);
+          if((await h.once('value')).exists()) await h.update({ status: 'approved' });
+        }
+        if(tr.committed) {
+          try {
+            const wv = wSnap.val() || {};
+            await db.ref('payoutFeed/' + id).set({
+              name: String(wv.userName || 'User').substring(0, 12),
+              maskedId: maskId(wv.userId),
+              amount: Number(wv.amount) || 0,
+              timestamp: Date.now()
+            });
+          } catch(_) {}
+        }
         toast(tr.committed ? 'Payment Approved!' : 'Already processed!');
       } catch(e) { toast('Error while approving!'); }
     }
@@ -398,6 +430,10 @@
         if(!tr.committed) return toast('Already processed!');
         const amount = Number(w.amount);
         const userId = String(w.userId || '');
+        if(userId) {
+          const h = db.ref('withdrawHistory/' + userId + '/' + id);
+          if((await h.once('value')).exists()) await h.update({ status: 'rejected' });
+        }
         if(userId && amount > 0 && (await db.ref('users/' + userId).once('value')).exists()) {
           await db.ref('users/' + userId).update({ balance: inc(amount) }); // Refund
         }
@@ -410,6 +446,7 @@
     // ================= USERS: SEARCH / BAN / UNBAN / BALANCE =================
     function userCardHtml(id, u) {
       const banned = u.banned === true;
+      const wl = u.wallets ? Object.values(u.wallets).map(w => esc(w.method) + ': ' + esc(w.number)).join('<br>') : 'None';
       return `
         <div class="wd-card" style="margin-bottom:0">
           <div class="wd-head">
@@ -420,7 +457,8 @@
             <b>ID:</b> ${esc(id)}<br>
             <b>Balance:</b> ${esc(Number(u.balance || 0).toFixed(2))}<br>
             <b>Total Earned:</b> ${esc(Number(u.totalEarned || 0).toFixed(2))}<br>
-            <b>Referrals:</b> ${esc(u.referrals || 0)}
+            <b>Referrals:</b> ${esc(u.referrals || 0)}<br>
+            <b>Saved Numbers:</b><br><span style="color:#d63031;font-weight:700;">${wl}</span>
           </div>
           <div style="margin-bottom:15px; padding:12px; background:#f9f9f9; border:1px solid #eee; border-radius:12px;">
             <label>Balance Adjust (Add / Deduct)</label>
@@ -434,6 +472,9 @@
             ${banned
               ? `<button class="btn btn-green btn-small" style="flex:1" data-uid="${esc(id)}" onclick="setBan(this.dataset.uid,false)"><i class="fas fa-unlock"></i> Unban</button>`
               : `<button class="btn btn-red btn-small" style="flex:1" data-uid="${esc(id)}" onclick="setBan(this.dataset.uid,true)"><i class="fas fa-ban"></i> Ban User</button>`}
+          </div>
+          <div class="wd-actions" style="margin-top:10px;">
+            <button class="btn btn-small" style="flex:1;background:#636e72;" data-uid="${esc(id)}" onclick="resetWallets(this.dataset.uid)"><i class="fas fa-eraser"></i> Reset Saved Numbers</button>
           </div>
         </div>`;
     }
@@ -465,6 +506,50 @@
         searchUser();
       } catch(e) { toast('Failed! (Permission?)'); }
     }
+
+    function maskId(id) {
+      const t = String(id || '');
+      return t.length > 4 ? t.slice(0, 2) + '••••' + t.slice(-2) : '••••';
+    }
+
+    async function resetWallets(uid) {
+      if(!confirm('এই ইউজারের সেভ করা সব নাম্বার মুছে ফেলবেন? সে আবার নতুন নাম্বার দিতে পারবে।')) return;
+      try {
+        await db.ref('users/' + uid + '/wallets').remove();
+        toast('Saved numbers reset!');
+        searchUser();
+      } catch(e) { toast('Failed! (Permission?)'); }
+    }
+
+    // ================= NOTICES (INBOX) =================
+    function sendNotice() {
+      const title = document.getElementById('noticeTitle').value.trim();
+      const message = document.getElementById('noticeMsg').value.trim();
+      if(!title || !message) return toast('Title ar Message dewa lagbe');
+      db.ref('announcements').push({ title: title, message: message, timestamp: Date.now() })
+        .then(() => {
+          toast('Message Sent!');
+          document.getElementById('noticeTitle').value = '';
+          document.getElementById('noticeMsg').value = '';
+        }).catch(() => toast('Failed! (Permission?)'));
+    }
+    function deleteNotice(id) {
+      if(confirm('এই মেসেজটি মুছে ফেলবেন?')) db.ref('announcements/' + id).remove().then(() => toast('Deleted!'));
+    }
+    function startNotices() { db.ref('announcements').orderByChild('timestamp').limitToLast(30).on('value', snap => {
+      let items = [];
+      snap.forEach(c => { items.push({ k: c.key, v: c.val() }); });
+      items.reverse();
+      let html = items.length ? '' : '<p style="font-size:0.9rem; color:#777; text-align:center;">No messages sent yet.</p>';
+      items.forEach(({k, v}) => {
+        html += `
+        <div style="border-bottom:1px solid #eee; padding-bottom:12px; margin-bottom:12px; display:flex; justify-content:space-between; align-items:flex-start; gap:10px;">
+          <div><b>${esc(v.title)}</b><br><small style="color:#555; white-space:pre-wrap;">${esc(v.message)}</small><br><small style="color:#999;">${esc(new Date(v.timestamp).toLocaleString())}</small></div>
+          <button class="btn btn-red btn-small" data-id="${esc(k)}" onclick="deleteNotice(this.dataset.id)"><i class="fas fa-trash"></i></button>
+        </div>`;
+      });
+      document.getElementById('noticeList').innerHTML = html;
+    }, () => { document.getElementById('noticeList').innerText = 'Cannot load (check Rules).'; }); }
 
     async function setBan(uid, ban) {
       if(!confirm(ban ? 'এই ইউজারকে Ban করবেন?' : 'এই ইউজারকে Unban করবেন?')) return;
