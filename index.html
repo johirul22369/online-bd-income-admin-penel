@@ -104,7 +104,7 @@
         <div class="form-group"><label>Daily Login Bonus (Amount)</label><input type="number" id="dailyBonusAmount" placeholder="20"></div>
         <div class="form-group"><label>Bonus Per Referral</label><input type="number" id="refBonus" placeholder="5"></div>
         <div class="form-group"><label>Tutorial Video Link (YouTube)</label><input type="text" id="tutorialLink" placeholder="https://youtube.com/..."></div>
-        <div class="form-group"><label>Support Group/Channel Link</label><input type="text" id="supportLink" placeholder="https://t.me/your_group"></div>
+        <div class="form-group"><label>Support Group/Channel Link (Banned users will contact here)</label><input type="text" id="supportLink" placeholder="https://t.me/your_username"></div>
       </div>
       <div class="card">
         <h3><i class="fas fa-money-bill-wave"></i> Withdrawal System</h3>
@@ -407,7 +407,7 @@
       }
     }
 
-    // ================= USERS: SEARCH / BAN / UNBAN =================
+    // ================= USERS: SEARCH / BAN / UNBAN / BALANCE =================
     function userCardHtml(id, u) {
       const banned = u.banned === true;
       return `
@@ -421,6 +421,14 @@
             <b>Balance:</b> ${esc(Number(u.balance || 0).toFixed(2))}<br>
             <b>Total Earned:</b> ${esc(Number(u.totalEarned || 0).toFixed(2))}<br>
             <b>Referrals:</b> ${esc(u.referrals || 0)}
+          </div>
+          <div style="margin-bottom:15px; padding:12px; background:#f9f9f9; border:1px solid #eee; border-radius:12px;">
+            <label>Balance Adjust (Add / Deduct)</label>
+            <input type="number" step="0.01" min="0" id="balAmt" placeholder="Amount">
+            <div class="wd-actions" style="margin-top:10px;">
+              <button class="btn btn-green btn-small" style="flex:1" data-uid="${esc(id)}" onclick="adjustBalance(this.dataset.uid,1)"><i class="fas fa-plus"></i> Add</button>
+              <button class="btn btn-red btn-small" style="flex:1" data-uid="${esc(id)}" onclick="adjustBalance(this.dataset.uid,-1)"><i class="fas fa-minus"></i> Deduct</button>
+            </div>
           </div>
           <div class="wd-actions">
             ${banned
@@ -440,6 +448,22 @@
           ? userCardHtml(id, snap.val())
           : '<p style="text-align:center;color:#888;font-weight:600;">User not found</p>';
       } catch(e) { toast('Search failed!'); }
+    }
+
+    // ইউজারের ব্যালেন্সে টাকা যোগ (sign = 1) বা মাইনাস (sign = -1)
+    async function adjustBalance(uid, sign) {
+      const amt = Number(document.getElementById('balAmt').value);
+      if(!amt || amt <= 0) return toast('সঠিক পরিমাণ দিন');
+      if(!confirm((sign > 0 ? 'ব্যালেন্সে যোগ করবেন: ' : 'ব্যালেন্স থেকে মাইনাস করবেন: ') + amt + ' ?')) return;
+      try {
+        if(sign < 0) {
+          const cur = Number((await db.ref('users/' + uid + '/balance').once('value')).val() || 0);
+          if(cur < amt) return toast('ইউজারের ব্যালেন্সে এত টাকা নেই!');
+        }
+        await db.ref('users/' + uid).update({ balance: inc(sign * amt) });
+        toast(sign > 0 ? 'Balance Added!' : 'Balance Deducted!');
+        searchUser();
+      } catch(e) { toast('Failed! (Permission?)'); }
     }
 
     async function setBan(uid, ban) {
