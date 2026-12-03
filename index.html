@@ -91,6 +91,7 @@
       <div class="tab" onclick="switchTab('ads', this)"><i class="fas fa-ad"></i> Ads & Tasks</div>
       <div class="tab" onclick="switchTab('users', this)"><i class="fas fa-users"></i> Users</div>
       <div class="tab" onclick="switchTab('notices', this)"><i class="fas fa-bell"></i> Notices</div>
+      <div class="tab" onclick="switchTab('promo', this)"><i class="fas fa-ticket"></i> Promo</div>
     </div>
 
     <!-- ================= SETTINGS TAB ================= -->
@@ -164,6 +165,21 @@
       </div>
     </div>
 
+    <!-- ================= PROMO TAB ================= -->
+    <div id="tab-promo" class="tab-content">
+      <div class="card">
+        <h3><i class="fas fa-ticket"></i> Create Promo / Gift Code</h3>
+        <div class="form-group"><label>Code (ফাঁকা রাখলে নিজে বানাবে)</label><input type="text" id="promoCode" placeholder="WELCOME10" style="text-transform:uppercase;"></div>
+        <div class="form-group"><label>Amount (প্রতি ইউজার, সর্বোচ্চ 100)</label><input type="number" step="0.01" id="promoAmount" placeholder="10"></div>
+        <div class="form-group"><label>Max Users (কতজন ব্যবহার করতে পারবে)</label><input type="number" id="promoMax" placeholder="50"></div>
+        <button class="btn btn-green" onclick="createPromo()"><i class="fas fa-plus"></i> Create Code</button>
+      </div>
+      <div class="card">
+        <h3><i class="fas fa-list"></i> All Codes</h3>
+        <div id="promoList">Loading...</div>
+      </div>
+    </div>
+
     <!-- ================= NOTICES TAB ================= -->
     <div id="tab-notices" class="tab-content">
       <div class="card">
@@ -217,7 +233,7 @@
       document.getElementById('loginBox').style.display = user ? 'none' : 'block';
       document.getElementById('panel').style.display = user ? 'block' : 'none';
       document.getElementById('logoutBtn').style.display = user ? 'inline-block' : 'none';
-      if (user && !started) { started = true; startConfig(); startWithdrawals(); startBanned(); startNotices(); }
+      if (user && !started) { started = true; startConfig(); startWithdrawals(); startBanned(); startNotices(); startPromo(); }
     });
 
     // ✅ Ad slots count and available ad networks (add a new network here and it shows in every slot dropdown)
@@ -261,7 +277,7 @@
         document.getElementById('supportLink').value = configData.supportLink || 'https://t.me/BDT588';
         document.getElementById('minWithdraw').value = configData.minWithdraw || 10;
         document.getElementById('withdrawNotice').value = configData.withdrawNotice || '';
-        document.getElementById('paymentMethods').value = configData.paymentMethods ? configData.paymentMethods.join(', ') : 'Bkash, Nagad';
+        document.getElementById('paymentMethods').value = configData.paymentMethods ? configData.paymentMethods.join(', ') : 'Bkash, Nagad, Binance';
 
         document.getElementById('dailyAdLimit').value = configData.dailyAdLimit || 10;
         document.getElementById('adReward').value = configData.adReward || 0.5;
@@ -421,7 +437,10 @@
 
     // Reject: একবারই রিফান্ড হবে, টাকার পরিমাণ ও ইউজার আইডি ডেটাবেস থেকে পড়া হয়
     async function rejectWd(id) {
-      if(!confirm('Reject this request and refund the balance to the user?')) return;
+      const reasonRaw = prompt('Reject-এর কারণ লিখুন (ইউজার দেখতে পাবে):');
+      if(reasonRaw === null) return;
+      const rr = reasonRaw.trim().slice(0, 150);
+      if(!rr) return toast('কারণ লিখতে হবে');
       try {
         const wdSnap = await db.ref('withdrawals/' + id).once('value');
         if(!wdSnap.exists()) return toast('Request not found!');
@@ -432,10 +451,14 @@
         const userId = String(w.userId || '');
         if(userId) {
           const h = db.ref('withdrawHistory/' + userId + '/' + id);
-          if((await h.once('value')).exists()) await h.update({ status: 'rejected' });
+          if((await h.once('value')).exists()) await h.update({ status: 'rejected', reason: rr });
         }
         if(userId && amount > 0 && (await db.ref('users/' + userId).once('value')).exists()) {
-          await db.ref('users/' + userId).update({ balance: inc(amount) }); // Refund
+          const lk = db.ref('balanceLog/' + userId).push().key;
+          await db.ref().update({
+            ['users/' + userId + '/balance']: inc(amount), // Refund
+            ['balanceLog/' + userId + '/' + lk]: { type: 'credit', amount: amount, reason: 'Withdraw rejected (refund): ' + rr, timestamp: Date.now() }
+          });
         }
         toast('Rejected & Balance Refunded!');
       } catch(e) {
@@ -446,7 +469,12 @@
     // ================= USERS: SEARCH / BAN / UNBAN / BALANCE =================
     function userCardHtml(id, u) {
       const banned = u.banned === true;
-      const wl = u.wallets ? Object.values(u.wallets).map(w => esc(w.method) + ': ' + esc(w.number)).join('<br>') : 'None';
+      // প্রতিটা সেভ করা নাম্বারের পাশে আলাদা মুছার বাটন
+      const wl = u.wallets ? Object.entries(u.wallets).map(([k, w]) =>
+        `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:6px;">
+           <span>${esc(w.method)}: ${esc(w.number)}</span>
+           <button class="btn btn-red btn-small" data-uid="${esc(id)}" data-k="${esc(k)}" onclick="resetOneWallet(this.dataset.uid,this.dataset.k)"><i class="fas fa-eraser"></i></button>
+         </div>`).join('') : 'None';
       return `
         <div class="wd-card" style="margin-bottom:0">
           <div class="wd-head">
@@ -458,23 +486,27 @@
             <b>Balance:</b> ${esc(Number(u.balance || 0).toFixed(2))}<br>
             <b>Total Earned:</b> ${esc(Number(u.totalEarned || 0).toFixed(2))}<br>
             <b>Referrals:</b> ${esc(u.referrals || 0)}<br>
-            <b>Saved Numbers:</b><br><span style="color:#d63031;font-weight:700;">${wl}</span>
+            <b>Saved Numbers:</b><br><div style="color:#d63031;font-weight:700;">${wl}</div>
           </div>
           <div style="margin-bottom:15px; padding:12px; background:#f9f9f9; border:1px solid #eee; border-radius:12px;">
             <label>Balance Adjust (Add / Deduct)</label>
             <input type="number" step="0.01" min="0" id="balAmt" placeholder="Amount">
+            <input type="text" id="balReason" placeholder="কারণ লিখুন (ইউজার দেখতে পাবে)" maxlength="150" style="margin-top:8px;">
             <div class="wd-actions" style="margin-top:10px;">
               <button class="btn btn-green btn-small" style="flex:1" data-uid="${esc(id)}" onclick="adjustBalance(this.dataset.uid,1)"><i class="fas fa-plus"></i> Add</button>
               <button class="btn btn-red btn-small" style="flex:1" data-uid="${esc(id)}" onclick="adjustBalance(this.dataset.uid,-1)"><i class="fas fa-minus"></i> Deduct</button>
             </div>
           </div>
+          ${banned
+            ? `<p style="margin-bottom:10px;padding:10px 12px;border-radius:10px;background:rgba(255,71,87,.08);color:#d63031;font-size:.85rem;font-weight:700;">Ban reason: ${esc(u.banReason || '-')}</p>`
+            : `<input type="text" id="banReasonInput" placeholder="Ban-এর কারণ লিখুন (ইউজার দেখতে পাবে)" maxlength="150" style="margin-bottom:10px;">`}
           <div class="wd-actions">
             ${banned
               ? `<button class="btn btn-green btn-small" style="flex:1" data-uid="${esc(id)}" onclick="setBan(this.dataset.uid,false)"><i class="fas fa-unlock"></i> Unban</button>`
               : `<button class="btn btn-red btn-small" style="flex:1" data-uid="${esc(id)}" onclick="setBan(this.dataset.uid,true)"><i class="fas fa-ban"></i> Ban User</button>`}
           </div>
           <div class="wd-actions" style="margin-top:10px;">
-            <button class="btn btn-small" style="flex:1;background:#636e72;" data-uid="${esc(id)}" onclick="resetWallets(this.dataset.uid)"><i class="fas fa-eraser"></i> Reset Saved Numbers</button>
+            <button class="btn btn-small" style="flex:1;background:#636e72;" data-uid="${esc(id)}" onclick="resetWallets(this.dataset.uid)"><i class="fas fa-eraser"></i> Reset All Saved Numbers</button>
           </div>
         </div>`;
     }
@@ -495,28 +527,99 @@
     async function adjustBalance(uid, sign) {
       const amt = Number(document.getElementById('balAmt').value);
       if(!amt || amt <= 0) return toast('সঠিক পরিমাণ দিন');
+      const reason = document.getElementById('balReason').value.trim().slice(0, 150);
+      if(!reason) return toast('কারণ লিখতে হবে');
       if(!confirm((sign > 0 ? 'ব্যালেন্সে যোগ করবেন: ' : 'ব্যালেন্স থেকে মাইনাস করবেন: ') + amt + ' ?')) return;
       try {
         if(sign < 0) {
           const cur = Number((await db.ref('users/' + uid + '/balance').once('value')).val() || 0);
           if(cur < amt) return toast('ইউজারের ব্যালেন্সে এত টাকা নেই!');
         }
-        await db.ref('users/' + uid).update({ balance: inc(sign * amt) });
+        const lk = db.ref('balanceLog/' + uid).push().key;
+        await db.ref().update({
+          ['users/' + uid + '/balance']: inc(sign * amt),
+          ['balanceLog/' + uid + '/' + lk]: { type: sign > 0 ? 'credit' : 'debit', amount: amt, reason: reason, timestamp: Date.now() }
+        });
         toast(sign > 0 ? 'Balance Added!' : 'Balance Deducted!');
         searchUser();
       } catch(e) { toast('Failed! (Permission?)'); }
     }
+
+    // ================= PROMO CODES =================
+    function randCode() {
+      const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+      let c = ''; for(let i = 0; i < 8; i++) c += chars[Math.floor(Math.random() * chars.length)];
+      return c;
+    }
+    async function createPromo() {
+      let code = document.getElementById('promoCode').value.trim().toUpperCase();
+      const amount = Number(document.getElementById('promoAmount').value);
+      const maxUses = Math.floor(Number(document.getElementById('promoMax').value));
+      if(!code) code = randCode();
+      if(!/^[A-Z0-9_-]{3,20}$/.test(code)) return toast('Code: A-Z, 0-9, - _ (৩-২০ অক্ষর)');
+      if(!(amount > 0 && amount <= 100)) return toast('Amount ১ থেকে ১০০ এর মধ্যে দিন');
+      if(!(maxUses >= 1)) return toast('Max Users কমপক্ষে ১');
+      try {
+        if((await db.ref('promoCodes/' + code).once('value')).exists()) return toast('এই কোড আগেই আছে');
+        await db.ref('promoCodes/' + code).set({ amount: amount, maxUses: maxUses, used: 0, active: true, createdAt: Date.now() });
+        document.getElementById('promoCode').value = '';
+        document.getElementById('promoAmount').value = '';
+        document.getElementById('promoMax').value = '';
+        toast('Code Created: ' + code);
+      } catch(e) { toast('Failed! (Permission?)'); }
+    }
+    function togglePromo(code, active) {
+      db.ref('promoCodes/' + code + '/active').set(active).then(() => toast(active ? 'Code Activated' : 'Code Disabled')).catch(() => toast('Failed! (Permission?)'));
+    }
+    function deletePromo(code) {
+      if(confirm('এই কোডটি মুছে ফেলবেন?')) db.ref('promoCodes/' + code).remove().then(() => toast('Deleted!')).catch(() => toast('Failed! (Permission?)'));
+    }
+    function startPromo() { db.ref('promoCodes').on('value', snap => {
+      let html = '';
+      if(snap.exists()) {
+        let items = [];
+        snap.forEach(c => { items.push({ k: c.key, v: c.val() }); });
+        items.sort((a, b) => (b.v.createdAt || 0) - (a.v.createdAt || 0));
+        items.forEach(({k, v}) => {
+          const on = v.active === true;
+          html += `
+          <div style="border-bottom:1px solid #eee; padding-bottom:12px; margin-bottom:12px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+              <b style="font-size:1.05rem; letter-spacing:1px;">${esc(k)}</b>
+              <span class="badge ${on ? 'badge-ok' : 'badge-ban'}">${on ? 'ACTIVE' : 'OFF'}</span>
+            </div>
+            <small style="color:#555;">Amount: <b>${esc(v.amount)}</b> &nbsp;|&nbsp; Used: <b>${esc(v.used || 0)}/${esc(v.maxUses)}</b></small>
+            <div class="wd-actions" style="margin-top:10px;">
+              <button class="btn btn-small" style="flex:1;background:#636e72;" data-code="${esc(k)}" onclick="togglePromo(this.dataset.code, ${on ? 'false' : 'true'})"><i class="fas fa-power-off"></i> ${on ? 'Disable' : 'Enable'}</button>
+              <button class="btn btn-red btn-small" style="flex:1;" data-code="${esc(k)}" onclick="deletePromo(this.dataset.code)"><i class="fas fa-trash"></i> Delete</button>
+            </div>
+          </div>`;
+        });
+      } else { html = '<p style="font-size:0.9rem; color:#777; text-align:center;">No codes yet.</p>'; }
+      document.getElementById('promoList').innerHTML = html;
+    }, () => { document.getElementById('promoList').innerText = 'Cannot load (check Rules).'; }); }
 
     function maskId(id) {
       const t = String(id || '');
       return t.length > 4 ? t.slice(0, 2) + '••••' + t.slice(-2) : '••••';
     }
 
+    // সব নাম্বার একসাথে মুছে ফেলা
     async function resetWallets(uid) {
       if(!confirm('এই ইউজারের সেভ করা সব নাম্বার মুছে ফেলবেন? সে আবার নতুন নাম্বার দিতে পারবে।')) return;
       try {
         await db.ref('users/' + uid + '/wallets').remove();
         toast('Saved numbers reset!');
+        searchUser();
+      } catch(e) { toast('Failed! (Permission?)'); }
+    }
+
+    // শুধু একটা মেথডের নাম্বার মুছে ফেলা
+    async function resetOneWallet(uid, k) {
+      if(!confirm('এই মেথডের নাম্বারটা মুছে ফেলবেন?')) return;
+      try {
+        await db.ref('users/' + uid + '/wallets/' + k).remove();
+        toast('Number removed!');
         searchUser();
       } catch(e) { toast('Failed! (Permission?)'); }
     }
@@ -552,10 +655,13 @@
     }, () => { document.getElementById('noticeList').innerText = 'Cannot load (check Rules).'; }); }
 
     async function setBan(uid, ban) {
+      const ri = document.getElementById('banReasonInput');
+      const reason = ri ? ri.value.trim().slice(0, 150) : '';
+      if(ban && !reason) return toast('Ban-এর কারণ লিখতে হবে');
       if(!confirm(ban ? 'এই ইউজারকে Ban করবেন?' : 'এই ইউজারকে Unban করবেন?')) return;
       try {
-        if(ban) await db.ref('users/' + uid + '/banned').set(true);
-        else await db.ref('users/' + uid + '/banned').remove();
+        if(ban) await db.ref('users/' + uid).update({ banned: true, banReason: reason });
+        else await db.ref('users/' + uid).update({ banned: null, banReason: null });
         toast(ban ? 'User Banned!' : 'User Unbanned!');
         if(document.getElementById('userSearchId').value.trim() === uid) searchUser();
       } catch(e) { toast('Failed! (Permission?)'); }
