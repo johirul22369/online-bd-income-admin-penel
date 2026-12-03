@@ -104,7 +104,7 @@
         <div class="form-group"><label>Daily Login Bonus (Amount)</label><input type="number" id="dailyBonusAmount" placeholder="20"></div>
         <div class="form-group"><label>Bonus Per Referral</label><input type="number" id="refBonus" placeholder="5"></div>
         <div class="form-group"><label>Tutorial Video Link (YouTube)</label><input type="text" id="tutorialLink" placeholder="https://youtube.com/..."></div>
-        <div class="form-group"><label>Support Group/Channel Link (Banned users will contact here)</label><input type="text" id="supportLink" placeholder="https://t.me/your_username"></div>
+        <div class="form-group"><label>Telegram Support (Username or Link)</label><input type="text" id="supportLink" placeholder="https://t.me/BDT588"></div>
       </div>
       <div class="card">
         <h3><i class="fas fa-money-bill-wave"></i> Withdrawal System</h3>
@@ -243,7 +243,7 @@
         document.getElementById('dailyBonusAmount').value = configData.dailyBonusAmount || 20;
         document.getElementById('refBonus').value = configData.refBonus || 5;
         document.getElementById('tutorialLink').value = configData.tutorialLink || '';
-        document.getElementById('supportLink').value = configData.supportLink || '';
+        document.getElementById('supportLink').value = configData.supportLink || 'https://t.me/BDT588';
         document.getElementById('minWithdraw').value = configData.minWithdraw || 10;
         document.getElementById('withdrawNotice').value = configData.withdrawNotice || '';
         document.getElementById('paymentMethods').value = configData.paymentMethods ? configData.paymentMethods.join(', ') : 'Bkash, Nagad';
