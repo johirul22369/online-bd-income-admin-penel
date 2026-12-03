@@ -92,6 +92,7 @@
       <div class="tab" onclick="switchTab('users', this)"><i class="fas fa-users"></i> Users</div>
       <div class="tab" onclick="switchTab('notices', this)"><i class="fas fa-bell"></i> Notices</div>
       <div class="tab" onclick="switchTab('promo', this)"><i class="fas fa-ticket"></i> Promo</div>
+      <div class="tab" onclick="switchTab('stats', this); loadStats()"><i class="fas fa-chart-column"></i> Stats</div>
     </div>
 
     <!-- ================= SETTINGS TAB ================= -->
@@ -99,6 +100,7 @@
       <div class="card">
         <h3><i class="fas fa-robot"></i> App Details</h3>
         <div class="form-group"><label>Bot Username (Without @)</label><input type="text" id="botUsername" placeholder="your_bot"></div>
+        <div class="form-group"><label>Mini App Short Name (BotFather-এ যে নাম দিয়েছ, ডিফল্ট: app)</label><input type="text" id="appShortName" placeholder="app"></div>
         <div class="form-group"><label>Currency Symbol</label><input type="text" id="currencySymbol" placeholder="TK"></div>
       </div>
       <div class="card">
@@ -177,6 +179,15 @@
       <div class="card">
         <h3><i class="fas fa-list"></i> All Codes</h3>
         <div id="promoList">Loading...</div>
+      </div>
+    </div>
+
+    <!-- ================= STATS TAB ================= -->
+    <div id="tab-stats" class="tab-content">
+      <div class="card">
+        <h3><i class="fas fa-user-plus"></i> New Users</h3>
+        <div id="statsBox">Tap Stats tab to load...</div>
+        <button class="btn btn-small" style="margin-top:12px;width:100%;" onclick="loadStats()"><i class="fas fa-rotate"></i> Refresh</button>
       </div>
     </div>
 
@@ -270,6 +281,7 @@
 
         // Populate Inputs
         document.getElementById('botUsername').value = configData.botUsername || '';
+        document.getElementById('appShortName').value = configData.appShortName || 'app';
         document.getElementById('currencySymbol').value = configData.currencySymbol || 'TK';
         document.getElementById('dailyBonusAmount').value = configData.dailyBonusAmount || 20;
         document.getElementById('refBonus').value = configData.refBonus || 5;
@@ -323,6 +335,7 @@
       let methods = document.getElementById('paymentMethods').value.split(',').map(m => m.trim()).filter(Boolean);
       db.ref('config').update({
         botUsername: document.getElementById('botUsername').value.trim(),
+        appShortName: document.getElementById('appShortName').value.trim() || 'app',
         currencySymbol: document.getElementById('currencySymbol').value,
         dailyBonusAmount: Number(document.getElementById('dailyBonusAmount').value),
         refBonus: Number(document.getElementById('refBonus').value),
@@ -482,10 +495,12 @@
             <span class="badge ${banned ? 'badge-ban' : 'badge-ok'}">${banned ? 'BANNED' : 'ACTIVE'}</span>
           </div>
           <div class="wd-info">
-            <b>ID:</b> ${esc(id)}<br>
+            <b>ID:</b> ${esc(id)} <button class="btn btn-small" style="display:inline-flex;padding:4px 10px;margin:0 0 0 6px;font-size:.75rem;" data-id="${esc(id)}" onclick="copyId(this.dataset.id)"><i class="fas fa-copy"></i> Copy</button><br>
             <b>Balance:</b> ${esc(Number(u.balance || 0).toFixed(2))}<br>
             <b>Total Earned:</b> ${esc(Number(u.totalEarned || 0).toFixed(2))}<br>
             <b>Referrals:</b> ${esc(u.referrals || 0)}<br>
+            <b>Referred By:</b> ${esc(u.referredBy || '-')}<br>
+            <b>Joined:</b> ${esc(u.joinedAt ? new Date(u.joinedAt).toLocaleString() : '-')}<br>
             <b>Saved Numbers:</b><br><div style="color:#d63031;font-weight:700;">${wl}</div>
           </div>
           <div style="margin-bottom:15px; padding:12px; background:#f9f9f9; border:1px solid #eee; border-radius:12px;">
@@ -509,6 +524,19 @@
             <button class="btn btn-small" style="flex:1;background:#636e72;" data-uid="${esc(id)}" onclick="resetWallets(this.dataset.uid)"><i class="fas fa-eraser"></i> Reset All Saved Numbers</button>
           </div>
         </div>`;
+    }
+
+    function copyId(text) {
+      const done = () => toast('ID Copied: ' + text);
+      const fb = () => {
+        const a = document.createElement('textarea');
+        a.value = text; a.style.position = 'fixed'; a.style.opacity = '0';
+        document.body.appendChild(a); a.select();
+        try { document.execCommand('copy'); done(); } catch(e) { toast(text); }
+        document.body.removeChild(a);
+      };
+      if(navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done).catch(fb);
+      else fb();
     }
 
     async function searchUser() {
@@ -622,6 +650,79 @@
         toast('Number removed!');
         searchUser();
       } catch(e) { toast('Failed! (Permission?)'); }
+    }
+
+    // ================= STATS: নতুন ইউজার (দিনভিত্তিক) =================
+    function dayKey(ts) {
+      const d = new Date(ts);
+      return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    }
+    async function loadStats() {
+      const box = document.getElementById('statsBox');
+      box.innerHTML = '<p style="text-align:center;color:#888;">Loading...</p>';
+      try {
+        const days = 30;
+        const start = new Date(); start.setHours(0, 0, 0, 0); start.setDate(start.getDate() - (days - 1));
+        const snap = await db.ref('users').orderByChild('joinedAt').startAt(start.getTime()).once('value');
+        const counts = {}; const list = [];
+        snap.forEach(c => {
+          const u = c.val();
+          if(!u || !u.joinedAt) return;
+          const k = dayKey(u.joinedAt);
+          counts[k] = (counts[k] || 0) + 1;
+          list.push({ id: c.key, u: u });
+        });
+        list.sort((a, b) => b.u.joinedAt - a.u.joinedAt);
+
+        const series = [];
+        for(let i = days - 1; i >= 0; i--) {
+          const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - i);
+          const k = dayKey(d.getTime());
+          series.push({ k: k, n: counts[k] || 0 });
+        }
+        const today = series[series.length - 1].n;
+        const yest = series[series.length - 2].n;
+        const w7 = series.slice(-7).reduce((a, s) => a + s.n, 0);
+        const m30 = series.reduce((a, s) => a + s.n, 0);
+        const last14 = series.slice(-14).reverse();
+        const max = Math.max(1, ...last14.map(s => s.n));
+
+        const boxStyle = 'flex:1;text-align:center;padding:12px 6px;border-radius:12px;background:rgba(108,92,231,0.08);';
+        let html = `
+          <div style="display:flex;gap:8px;margin-bottom:8px;">
+            <div style="${boxStyle}"><div style="font-size:1.4rem;font-weight:800;color:var(--primary);">${today}</div><small>আজ</small></div>
+            <div style="${boxStyle}"><div style="font-size:1.4rem;font-weight:800;color:var(--primary);">${yest}</div><small>গতকাল</small></div>
+          </div>
+          <div style="display:flex;gap:8px;margin-bottom:18px;">
+            <div style="${boxStyle}"><div style="font-size:1.4rem;font-weight:800;color:var(--primary);">${w7}</div><small>শেষ ৭ দিন</small></div>
+            <div style="${boxStyle}"><div style="font-size:1.4rem;font-weight:800;color:var(--primary);">${m30}</div><small>শেষ ৩০ দিন</small></div>
+          </div>
+          <b style="font-size:.9rem;">প্রতিদিনের নতুন ইউজার (শেষ ১৪ দিন)</b>
+          <div style="margin:10px 0 18px;">`;
+        last14.forEach(s => {
+          const w = Math.round((s.n / max) * 100);
+          html += `
+            <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;font-size:.78rem;font-weight:700;">
+              <span style="width:78px;color:#666;">${esc(s.k.slice(5))}</span>
+              <div style="flex:1;background:#eee;border-radius:6px;height:16px;overflow:hidden;"><div style="width:${w}%;height:100%;background:linear-gradient(90deg,#6C5CE7,#A29BFE);"></div></div>
+              <span style="width:32px;text-align:right;color:var(--primary);">${s.n}</span>
+            </div>`;
+        });
+        html += `</div><b style="font-size:.9rem;">সর্বশেষ নতুন ইউজার</b><div style="margin-top:8px;">`;
+        if(!list.length) html += '<p style="color:#888;font-size:.85rem;">এখনো কোনো ডেটা নেই (নতুন অ্যাপ ভার্সন চালুর পর থেকে জমা হবে)।</p>';
+        list.slice(0, 20).forEach(({ id, u }) => {
+          html += `
+            <div style="display:flex;justify-content:space-between;gap:8px;padding:8px 0;border-bottom:1px dashed #eee;font-size:.82rem;">
+              <div><b>${esc(u.name || 'User')}</b><br><small style="color:#777;">ID: ${esc(id)}${u.referredBy ? ' · Ref: ' + esc(u.referredBy) : ''}</small></div>
+              <small style="color:#999;text-align:right;">${esc(new Date(u.joinedAt).toLocaleString())}</small>
+            </div>`;
+        });
+        html += '</div>';
+        box.innerHTML = html;
+      } catch(e) {
+        console.error('loadStats error:', e);
+        box.innerHTML = '<p style="text-align:center;color:#d63031;">লোড হয়নি (Rules চেক কর)।</p>';
+      }
     }
 
     // ================= NOTICES (INBOX) =================
